@@ -74,6 +74,7 @@ constexpr int8_t RDP_G_SETTARGETINTERPINDEX = OPCODE(0x46);
 constexpr int8_t RDP_G_LOADBLOCK_WIDE = OPCODE(0x47);
 constexpr int8_t RDP_G_VTX_WIDE = OPCODE(0x48);
 constexpr int8_t RDP_G_TRI1_WIDE = OPCODE(0x49);
+constexpr int8_t G_SBS_HUD_EYE = OPCODE(0x4A); // SBS stereo: set interpreter HUD eye state
 
 /*
  * The following commands are the "generated" RDP commands; the user

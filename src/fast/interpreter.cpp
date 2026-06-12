@@ -45,6 +45,15 @@
 
 std::stack<std::string> currentDir;
 
+// SBS stereo: gSBSHudEye (the game's C global) is always 0 at DL-execute
+// time because render_game() resets it before exec_display_list() is called.
+// We therefore embed the eye state directly in the display list via the
+// G_SBS_HUD_EYE custom command (opcode 0x4A), which the handler below stores
+// into sInterpSBSHudEye.  All AdjX guards read sInterpSBSHudEye so they fire
+// at the correct DL positions regardless of the game's C global.
+extern "C" int gSBSHudEye; // still needed for anything that reads it at build-time
+static int sInterpSBSHudEye = 0; // set by gfx_sbs_hud_eye_handler at execute-time
+
 #define SEG_ADDR(seg, addr) (addr | (seg << 24) | 1)
 #define SUPPORT_CHECK(x) assert(x)
 
@@ -1513,7 +1522,14 @@ void Interpreter::GfxSpVertex(size_t n_vertices, size_t dest_index, const F3DVtx
             world_pos[2] = v->ob[0] * mtx[0][2] + v->ob[1] * mtx[1][2] + v->ob[2] * mtx[2][2] + mtx[3][2];
         }
 
-        x = AdjXForAspectRatio(x);
+        // In SBS HUD passes the ortho shift already maps each eye to its physical
+        // half; AdjX would distort the two eyes asymmetrically (left eye NDC is
+        // compressed differently than right), breaking zero-parallax alignment.
+        // sInterpSBSHudEye is set by the G_SBS_HUD_EYE DL command so it reflects
+        // the correct eye at execute-time (gSBSHudEye is always 0 by then).
+        if (sInterpSBSHudEye == 0) {
+            x = AdjXForAspectRatio(x);
+        }
 
         short U = v->tc[0] * mRsp->texture_scaling_factor.s >> 16;
         short V = v->tc[1] * mRsp->texture_scaling_factor.t >> 16;
@@ -2729,8 +2745,15 @@ void Interpreter::GfxDrawRectangle(int32_t ulx, int32_t uly, int32_t lrx, int32_
     lrxf = lrxf / (4.0f * HALF_SCREEN_WIDTH(mActiveFrameBuffer)) - 1.0f;
     lryf = -(lryf / (4.0f * HALF_SCREEN_HEIGHT(mActiveFrameBuffer))) + 1.0f;
 
-    ulxf = AdjXForAspectRatio(ulxf);
-    lrxf = AdjXForAspectRatio(lrxf);
+    // Skip widescreen letterbox adjustment during SBS HUD passes: each eye
+    // already receives a half-screen scissor/viewport, so applying AdjX
+    // would break the zero-parallax condition for the sbsHudBaseX offset.
+    // Use sInterpSBSHudEye (set by G_SBS_HUD_EYE DL command) not gSBSHudEye
+    // (which is always 0 at DL-execute time).
+    if (sInterpSBSHudEye == 0) {
+        ulxf = AdjXForAspectRatio(ulxf);
+        lrxf = AdjXForAspectRatio(lrxf);
+    }
 
     struct LoadedVertex* ul = &mRsp->loaded_vertices[MAX_VERTICES + 0];
     struct LoadedVertex* ll = &mRsp->loaded_vertices[MAX_VERTICES + 1];
@@ -4496,6 +4519,15 @@ bool gfx_stubbed_command_handler(F3DGfx** cmd0) {
     return false;
 }
 
+// G_SBS_HUD_EYE (0x4A): sets sInterpSBSHudEye at DL-execute time so that
+// AdjXForAspectRatio guards fire at the correct positions in the DL.
+// eye value is in bits 7-0 of w0, sign-extended.
+bool gfx_sbs_hud_eye_handler(F3DGfx** cmd0) {
+    F3DGfx* cmd = *cmd0;
+    sInterpSBSHudEye = (int8_t)(cmd->words.w0 & 0xFF);
+    return false;
+}
+
 bool gfx_spnoop_command_handler_f3dex2(F3DGfx** cmd0) {
     return false;
 }
@@ -4597,6 +4629,7 @@ static constexpr UcodeHandler otrHandlers = {
     { RDP_G_LOADBLOCK_WIDE, { "G_LOADBLOCK_WIDE", gfx_load_block_wide_handler_rdp } }, // RDP_G_LOADBLOCK_WIDE (-15)
     { RDP_G_VTX_WIDE, { "G_VTX_WIDE", gfx_vtx_handler_f3dex2 } },                      // RDP_G_VTX_WIDE (-16)
     { RDP_G_TRI1_WIDE, { "G_TRI1_WIDE", gfx_tri1_handler_f3dex2 } },                   // RDP_G_TRI1_WIDE (-17)
+    { G_SBS_HUD_EYE, { "G_SBS_HUD_EYE", gfx_sbs_hud_eye_handler } },                  // G_SBS_HUD_EYE (0x4A)
 };
 
 static constexpr UcodeHandler f3dex2Handlers = {
